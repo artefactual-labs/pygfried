@@ -135,6 +135,14 @@ class build_ext(_build_ext):
             )
             raise
 
+        # cgo writes a private header next to the extension. Setuptools would
+        # otherwise include it in the wheel along with the shared library.
+        header = ext_path.with_suffix(".h")
+        if header.exists():
+            build_temp = Path(self.build_temp)
+            build_temp.mkdir(parents=True, exist_ok=True)
+            header.replace(build_temp / header.name)
+
 
 cmdclass: dict[str, type[Command] | type[_build_ext]] = {}
 

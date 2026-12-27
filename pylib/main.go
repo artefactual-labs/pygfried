@@ -2,9 +2,6 @@ package main
 
 // #include <stdlib.h>
 // #include <Python.h>
-// extern int Pygfried_PyArg_ParseTuple_U(PyObject*, PyObject**);
-// extern int Pygfried_PyArg_ParseTuple_Oi(PyObject*, PyObject**, int*);
-// extern int Pygfried_PyArg_ParseTuple_Uiii(PyObject*, PyObject**, int*, int*, int*);
 // extern PyObject* Pygfried_BatchPath(PyObject*, char**);
 // extern unsigned long long Pygfried_ScannerHandle(PyObject*);
 // extern PyObject* Pygfried_Py_RETURN_NONE();
@@ -53,28 +50,11 @@ func stringToPyOrNone(s string) *C.PyObject {
 	}
 }
 
-func goStringFromArgs(args *C.PyObject) (string, error) {
-	var obj *C.PyObject
-	if C.Pygfried_PyArg_ParseTuple_U(args, &obj) == 0 {
-		return "", fmt.Errorf("Failed to parse arguments")
-	}
-	bytes := C.PyUnicode_AsUTF8String(obj)
-	ret := C.GoString(C.PyBytes_AsString(bytes))
-	C.Py_DecRef(bytes)
-	return ret, nil
-}
-
 // On failure the Python exception is already set, possibly by __fspath__.
-func goStringListAndIntFromArgs(args *C.PyObject) ([]string, int, bool) {
-	var obj *C.PyObject
-	var workers C.int
-	if C.Pygfried_PyArg_ParseTuple_Oi(args, &obj, &workers) == 0 {
-		return nil, 0, false
-	}
-
+func batchPaths(obj *C.PyObject) ([]string, bool) {
 	size := C.PyList_Size(obj)
 	if size < 0 {
-		return nil, 0, false
+		return nil, false
 	}
 
 	paths := make([]string, int(size))
@@ -83,31 +63,19 @@ func goStringListAndIntFromArgs(args *C.PyObject) ([]string, int, bool) {
 		var data *C.char
 		path := C.Pygfried_BatchPath(item, &data)
 		if path == nil {
-			return nil, 0, false
+			return nil, false
 		}
 		paths[int(idx)] = C.GoString(data)
 		C.Py_DecRef(path)
 	}
 
-	return paths, int(workers), true
+	return paths, true
 }
 
-func goDirArgs(args *C.PyObject) (string, bool, int, bool, error) {
-	var obj *C.PyObject
-	var recursive C.int
-	var workers C.int
-	var followSymlinks C.int
-	if C.Pygfried_PyArg_ParseTuple_Uiii(args, &obj, &recursive, &workers, &followSymlinks) == 0 {
-		return "", false, 0, false, fmt.Errorf("Failed to parse arguments")
+func jsonStringToPyObject(jsonResult string, err error) *C.PyObject {
+	if err != nil {
+		return raise(err)
 	}
-
-	bytes := C.PyUnicode_AsUTF8String(obj)
-	ret := C.GoString(C.PyBytes_AsString(bytes))
-	C.Py_DecRef(bytes)
-	return ret, recursive != 0, int(workers), followSymlinks != 0, nil
-}
-
-func jsonStringToPyObject(jsonResult string) *C.PyObject {
 	pyStr := stringToPy(jsonResult)
 	if pyStr == nil {
 		return raise(fmt.Errorf("Failed to convert string to Python object"))
@@ -170,164 +138,64 @@ func scanner_signature(self *C.PyObject) *C.PyObject {
 	return stringToPyOrNone(scanner.Signature())
 }
 
-//export identify
-func identify(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	path, err := goStringFromArgs(args)
-	if err != nil {
-		return nil
+//export Pygfried_Identify
+func Pygfried_Identify(self *C.PyObject, path *C.char, detailed C.int) *C.PyObject {
+	identifyFile, identifyJSON := pygfried.Identify, pygfried.IdentifyWithJSON
+	if self != nil {
+		scanner, err := scannerFromPy(self)
+		if err != nil {
+			return raise(err)
+		}
+		identifyFile, identifyJSON = scanner.Identify, scanner.IdentifyWithJSON
 	}
 
-	res, err := pygfried.Identify(path)
+	if detailed != 0 {
+		return jsonStringToPyObject(identifyJSON(C.GoString(path)))
+	}
+	res, err := identifyFile(C.GoString(path))
 	if err != nil {
 		return raise(err)
 	}
-
 	if len(res.Identifiers) == 0 {
 		return C.Pygfried_Py_RETURN_NONE()
 	}
-
 	return stringToPyOrNone(res.Identifiers[0])
 }
 
-//export scanner_identify
-func scanner_identify(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	scanner, err := scannerFromPy(self)
-	if err != nil {
-		return raise(err)
+//export Pygfried_IdentifyMany
+func Pygfried_IdentifyMany(self, list *C.PyObject, workers C.int) *C.PyObject {
+	identifyMany := pygfried.IdentifyAllWithJSONOptions
+	if self != nil {
+		scanner, err := scannerFromPy(self)
+		if err != nil {
+			return raise(err)
+		}
+		identifyMany = scanner.IdentifyAllWithJSONOptions
 	}
 
-	path, err := goStringFromArgs(args)
-	if err != nil {
-		return nil
-	}
-
-	res, err := scanner.Identify(path)
-	if err != nil {
-		return raise(err)
-	}
-
-	if len(res.Identifiers) == 0 {
-		return C.Pygfried_Py_RETURN_NONE()
-	}
-
-	return stringToPyOrNone(res.Identifiers[0])
-}
-
-//export identify_with_json
-func identify_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	path, err := goStringFromArgs(args)
-	if err != nil {
-		return raise(err)
-	}
-
-	jsonResult, err := pygfried.IdentifyWithJSON(path)
-	if err != nil {
-		return raise(err)
-	}
-
-	return jsonStringToPyObject(jsonResult)
-}
-
-//export scanner_identify_with_json
-func scanner_identify_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	scanner, err := scannerFromPy(self)
-	if err != nil {
-		return raise(err)
-	}
-
-	path, err := goStringFromArgs(args)
-	if err != nil {
-		return raise(err)
-	}
-
-	jsonResult, err := scanner.IdentifyWithJSON(path)
-	if err != nil {
-		return raise(err)
-	}
-
-	return jsonStringToPyObject(jsonResult)
-}
-
-//export identify_many_with_json
-func identify_many_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	paths, workers, ok := goStringListAndIntFromArgs(args)
+	paths, ok := batchPaths(list)
 	if !ok {
 		return nil
 	}
-
-	jsonResult, err := pygfried.IdentifyAllWithJSONOptions(paths, pygfried.IdentifyOptions{
-		Workers: workers,
-	})
-	if err != nil {
-		return raise(err)
-	}
-
-	return jsonStringToPyObject(jsonResult)
+	return jsonStringToPyObject(identifyMany(paths, pygfried.IdentifyOptions{Workers: int(workers)}))
 }
 
-//export scanner_identify_many_with_json
-func scanner_identify_many_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	scanner, err := scannerFromPy(self)
-	if err != nil {
-		return raise(err)
+//export Pygfried_IdentifyDir
+func Pygfried_IdentifyDir(self *C.PyObject, path *C.char, recursive, workers, followSymlinks C.int) *C.PyObject {
+	identifyDir := pygfried.IdentifyDirWithJSON
+	if self != nil {
+		scanner, err := scannerFromPy(self)
+		if err != nil {
+			return raise(err)
+		}
+		identifyDir = scanner.IdentifyDirWithJSON
 	}
 
-	paths, workers, ok := goStringListAndIntFromArgs(args)
-	if !ok {
-		return nil
-	}
-
-	jsonResult, err := scanner.IdentifyAllWithJSONOptions(paths, pygfried.IdentifyOptions{
-		Workers: workers,
-	})
-	if err != nil {
-		return raise(err)
-	}
-
-	return jsonStringToPyObject(jsonResult)
-}
-
-//export identify_dir_with_json
-func identify_dir_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	path, recursive, workers, followSymlinks, err := goDirArgs(args)
-	if err != nil {
-		return raise(err)
-	}
-
-	jsonResult, err := pygfried.IdentifyDirWithJSON(path, pygfried.IdentifyDirOptions{
-		Recursive:      recursive,
-		Workers:        workers,
-		FollowSymlinks: followSymlinks,
-	})
-	if err != nil {
-		return raise(err)
-	}
-
-	return jsonStringToPyObject(jsonResult)
-}
-
-//export scanner_identify_dir_with_json
-func scanner_identify_dir_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	scanner, err := scannerFromPy(self)
-	if err != nil {
-		return raise(err)
-	}
-
-	path, recursive, workers, followSymlinks, err := goDirArgs(args)
-	if err != nil {
-		return raise(err)
-	}
-
-	jsonResult, err := scanner.IdentifyDirWithJSON(path, pygfried.IdentifyDirOptions{
-		Recursive:      recursive,
-		Workers:        workers,
-		FollowSymlinks: followSymlinks,
-	})
-	if err != nil {
-		return raise(err)
-	}
-
-	return jsonStringToPyObject(jsonResult)
+	return jsonStringToPyObject(identifyDir(C.GoString(path), pygfried.IdentifyDirOptions{
+		Recursive:      recursive != 0,
+		Workers:        int(workers),
+		FollowSymlinks: followSymlinks != 0,
+	}))
 }
 
 //export version

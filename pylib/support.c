@@ -1,19 +1,14 @@
 #include <Python.h>
 #include <string.h>
 
-/* Will come from Go. */
-PyObject* identify(PyObject*, PyObject*);
-PyObject* identify_with_json(PyObject*, PyObject*);
-PyObject* identify_many_with_json(PyObject*, PyObject*);
-PyObject* identify_dir_with_json(PyObject*, PyObject*);
+/* Go entry points. A NULL scanner selects the module's default scanner. */
+PyObject* Pygfried_Identify(PyObject*, char*, int);
+PyObject* Pygfried_IdentifyMany(PyObject*, PyObject*, int);
+PyObject* Pygfried_IdentifyDir(PyObject*, char*, int, int, int);
 unsigned long long scanner_create(char*, char*);
 void scanner_delete(unsigned long long);
 PyObject* scanner_profile(PyObject*);
 PyObject* scanner_signature(PyObject*);
-PyObject* scanner_identify(PyObject*, PyObject*);
-PyObject* scanner_identify_with_json(PyObject*, PyObject*);
-PyObject* scanner_identify_many_with_json(PyObject*, PyObject*);
-PyObject* scanner_identify_dir_with_json(PyObject*, PyObject*);
 PyObject* version(PyObject*);
 
 typedef struct {
@@ -21,23 +16,13 @@ typedef struct {
     unsigned long long handle;
 } PygfriedScanner;
 
-typedef PyObject* (*PygfriedGoFunction)(PyObject*, PyObject*);
+/* The module and Scanner share wrappers. Only instances own a cgo handle. */
+static PyObject* scanner_for_call(PyObject* self) {
+    return PyModule_Check(self) ? NULL : self;
+}
 
 unsigned long long Pygfried_ScannerHandle(PyObject* self) {
     return ((PygfriedScanner*)self)->handle;
-}
-
-/* To shim Go's missing variadic function support. */
-int Pygfried_PyArg_ParseTuple_U(PyObject* args, PyObject** s) {
-    return PyArg_ParseTuple(args, "U", s);
-}
-
-int Pygfried_PyArg_ParseTuple_Oi(PyObject* args, PyObject** o, int* i) {
-    return PyArg_ParseTuple(args, "Oi", o, i);
-}
-
-int Pygfried_PyArg_ParseTuple_Uiii(PyObject* args, PyObject** s, int* recursive, int* workers, int* follow_symlinks) {
-    return PyArg_ParseTuple(args, "Uiii", s, recursive, workers, follow_symlinks);
 }
 
 /* Go cannot access C macros. */
@@ -62,10 +47,8 @@ PyObject* Pygfried_json_loads(PyObject* json_str) {
         return NULL;
     }
 
-    PyObject* args = PyTuple_Pack(1, json_str);
-    PyObject* result = PyObject_CallObject(loads_func, args);
+    PyObject* result = PyObject_CallFunctionObjArgs(loads_func, json_str, NULL);
     Py_DECREF(loads_func);
-    Py_DECREF(args);
 
     return result;
 }
@@ -82,11 +65,7 @@ static int validate_workers(int workers) {
  * creates a temporary string. "s" retains the original UTF-8 and null checks. */
 static PyObject* text_path(PyObject* obj, char** utf8, int batch) {
     PyObject* path = PyOS_FSPath(obj);
-    char* data;
-    if (path && PyArg_Parse(path, "s", &data)) {
-        if (utf8) {
-            *utf8 = data;
-        }
+    if (path && PyArg_Parse(path, "s", utf8)) {
         return path;
     }
 
@@ -108,30 +87,30 @@ PyObject* Pygfried_BatchPath(PyObject* obj, char** utf8) {
     return text_path(obj, utf8, 1);
 }
 
+typedef struct {
+    PyObject* text;
+    char* data;
+} PygfriedPath;
+
 /* Validate the path before later arguments, as the "s" parser did. Python
  * calls the converter again with NULL if it fails to parse a later argument. */
 static int convert_path(PyObject* obj, void* target) {
-    PyObject** path = target;
+    PygfriedPath* path = target;
     if (!obj) {
-        Py_CLEAR(*path);
+        Py_CLEAR(path->text);
         return 1;
     }
-    PyObject* text = text_path(obj, NULL, 0);
-    if (!text) {
+    PygfriedPath resolved;
+    resolved.text = text_path(obj, &resolved.data, 0);
+    if (!resolved.text) {
         return 0;
     }
-    *path = text;
+    *path = resolved;
     return Py_CLEANUP_SUPPORTED;
 }
 
-static PyObject* pygfried_identify_common(
-    PyObject* self,
-    PyObject* args,
-    PyObject* kwargs,
-    PygfriedGoFunction simple_func,
-    PygfriedGoFunction detailed_func
-) {
-    PyObject* path = NULL;
+static PyObject* pygfried_identify_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
+    PygfriedPath path;
     int use_detailed = 0;
     static char* kwlist[] = {"path", "detailed", NULL};
 
@@ -141,48 +120,12 @@ static PyObject* pygfried_identify_common(
         return NULL;
     }
 
-    PyObject* go_func_args = Py_BuildValue("(N)", path);
-    if (!go_func_args) {
-        return NULL;
-    }
-
-    PyObject* result;
-    if (use_detailed) {
-        result = detailed_func(self, go_func_args);
-    } else {
-        result = simple_func(self, go_func_args);
-    }
-
-    Py_DECREF(go_func_args);
+    PyObject* result = Pygfried_Identify(scanner_for_call(self), path.data, use_detailed);
+    Py_DECREF(path.text);
     return result;
 }
 
-static PyObject* pygfried_identify_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
-    return pygfried_identify_common(
-        self,
-        args,
-        kwargs,
-        identify,
-        identify_with_json
-    );
-}
-
-static PyObject* pygfried_scanner_identify_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
-    return pygfried_identify_common(
-        self,
-        args,
-        kwargs,
-        scanner_identify,
-        scanner_identify_with_json
-    );
-}
-
-static PyObject* pygfried_identify_many_common(
-    PyObject* self,
-    PyObject* args,
-    PyObject* kwargs,
-    PygfriedGoFunction go_func
-) {
+static PyObject* pygfried_identify_many_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
     PyObject* paths_obj = NULL;
     int workers = 1;
     static char* kwlist[] = {"paths", "workers", NULL};
@@ -207,51 +150,13 @@ static PyObject* pygfried_identify_many_common(
         return NULL;
     }
 
-    PyObject* go_func_args = PyTuple_New(2);
-    if (!go_func_args) {
-        Py_DECREF(paths_list);
-        return NULL;
-    }
-    PyObject* py_workers = PyLong_FromLong(workers);
-    if (!py_workers) {
-        Py_DECREF(paths_list);
-        Py_DECREF(go_func_args);
-        return NULL;
-    }
-    PyTuple_SetItem(go_func_args, 0, paths_list);
-    PyTuple_SetItem(go_func_args, 1, py_workers);
-
-    PyObject* result = go_func(self, go_func_args);
-
-    Py_DECREF(go_func_args);
+    PyObject* result = Pygfried_IdentifyMany(scanner_for_call(self), paths_list, workers);
+    Py_DECREF(paths_list);
     return result;
 }
 
-static PyObject* pygfried_identify_many_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
-    return pygfried_identify_many_common(
-        self,
-        args,
-        kwargs,
-        identify_many_with_json
-    );
-}
-
-static PyObject* pygfried_scanner_identify_many_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
-    return pygfried_identify_many_common(
-        self,
-        args,
-        kwargs,
-        scanner_identify_many_with_json
-    );
-}
-
-static PyObject* pygfried_identify_dir_common(
-    PyObject* self,
-    PyObject* args,
-    PyObject* kwargs,
-    PygfriedGoFunction go_func
-) {
-    PyObject* path = NULL;
+static PyObject* pygfried_identify_dir_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
+    PygfriedPath path;
     PyObject* recursive_obj = Py_True;
     int workers = 1;
     PyObject* follow_symlinks_obj = Py_False;
@@ -267,49 +172,25 @@ static PyObject* pygfried_identify_dir_common(
     )) {
         return NULL;
     }
+    PyObject* result = NULL;
     if (!validate_workers(workers)) {
-        Py_DECREF(path);
-        return NULL;
+        goto done;
     }
-
     int recursive = PyObject_IsTrue(recursive_obj);
     if (recursive == -1) {
-        Py_DECREF(path);
-        return NULL;
+        goto done;
     }
     int follow_symlinks = PyObject_IsTrue(follow_symlinks_obj);
     if (follow_symlinks == -1) {
-        Py_DECREF(path);
-        return NULL;
+        goto done;
     }
 
-    PyObject* go_func_args = Py_BuildValue("(Niii)", path, recursive, workers, follow_symlinks);
-    if (!go_func_args) {
-        return NULL;
-    }
-
-    PyObject* result = go_func(self, go_func_args);
-
-    Py_DECREF(go_func_args);
+    result = Pygfried_IdentifyDir(
+        scanner_for_call(self), path.data, recursive, workers, follow_symlinks
+    );
+done:
+    Py_DECREF(path.text);
     return result;
-}
-
-static PyObject* pygfried_identify_dir_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
-    return pygfried_identify_dir_common(
-        self,
-        args,
-        kwargs,
-        identify_dir_with_json
-    );
-}
-
-static PyObject* pygfried_scanner_identify_dir_wrapper(PyObject* self, PyObject* args, PyObject* kwargs) {
-    return pygfried_identify_dir_common(
-        self,
-        args,
-        kwargs,
-        scanner_identify_dir_with_json
-    );
 }
 
 static PyObject* pygfried_scanner_new(
@@ -437,7 +318,7 @@ static const char scanner_doc[] =
     "\"archivematica\" profile, or load a complete external signature database\n"
     "from a str or os.PathLike[str] path.";
 
-static struct PyMethodDef methods[] = {
+static struct PyMethodDef scan_methods[] = {
     {
         "identify",
         (PyCFunction)pygfried_identify_wrapper,
@@ -456,29 +337,11 @@ static struct PyMethodDef methods[] = {
         METH_VARARGS | METH_KEYWORDS,
         identify_dir_doc,
     },
-    {"version", (PyCFunction)version, METH_NOARGS, version_doc},
     {NULL, NULL}
 };
 
-static struct PyMethodDef scanner_methods[] = {
-    {
-        "identify",
-        (PyCFunction)pygfried_scanner_identify_wrapper,
-        METH_VARARGS | METH_KEYWORDS,
-        identify_doc,
-    },
-    {
-        "identify_many",
-        (PyCFunction)pygfried_scanner_identify_many_wrapper,
-        METH_VARARGS | METH_KEYWORDS,
-        identify_many_doc,
-    },
-    {
-        "identify_dir",
-        (PyCFunction)pygfried_scanner_identify_dir_wrapper,
-        METH_VARARGS | METH_KEYWORDS,
-        identify_dir_doc,
-    },
+static struct PyMethodDef module_methods[] = {
+    {"version", (PyCFunction)version, METH_NOARGS, version_doc},
     {NULL, NULL}
 };
 
@@ -504,7 +367,7 @@ static PyType_Slot scanner_slots[] = {
     {Py_tp_doc, (void*)scanner_doc},
     {Py_tp_new, (void*)pygfried_scanner_new},
     {Py_tp_dealloc, (void*)pygfried_scanner_dealloc},
-    {Py_tp_methods, (void*)scanner_methods},
+    {Py_tp_methods, (void*)scan_methods},
     {Py_tp_getset, (void*)scanner_getset},
     {0, NULL}
 };
@@ -519,6 +382,11 @@ static PyType_Spec scanner_spec = {
 
 static PyObject* _setup_module(PyObject* module) {
     if (module) {
+        if (PyModule_AddFunctions(module, module_methods) < 0) {
+            Py_DECREF(module);
+            return NULL;
+        }
+
         Pygfried_GoError = PyErr_NewException("pygfried.GoError", PyExc_OSError, NULL);
         if (!Pygfried_GoError) {
             Py_DECREF(module);
@@ -565,7 +433,7 @@ static struct PyModuleDef module = {
     "pygfried",
     NULL,
     -1,
-    methods
+    scan_methods
 };
 
 PyMODINIT_FUNC PyInit_pygfried(void) {

@@ -22,6 +22,9 @@ Free-threaded CPython builds are not currently supported.
 
 macOS wheels require macOS 13 (Ventura) or later.
 
+The extension's public interface is the Python API documented below. The C
+symbols that connect Python and Go are private and may change between releases.
+
 ## Usage
 
 ```

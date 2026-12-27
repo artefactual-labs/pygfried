@@ -1,4 +1,5 @@
 import sys
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -39,6 +40,29 @@ def test_pathlike_inputs(identify_api, tmp_path):
     assert identify_api.identify(path, detailed=True)["files"] == expected
     assert identify_api.identify_dir(tmp_path)["files"] == expected
     assert identify_api.identify_many(tmp_path.glob("*.py"))["files"] == expected
+
+
+def test_identify_dir_releases_temporary_path(identify_api, tmp_path):
+    class PathText(str):
+        pass
+
+    resolved = []
+
+    class Directory:
+        def __fspath__(self) -> str:
+            text = PathText(tmp_path)
+            resolved.append(weakref.ref(text))
+            return text
+
+    directory = Directory()
+    assert identify_api.identify_dir(directory)["files"] == []
+    with pytest.raises(TypeError):
+        identify_api.identify_dir(directory, workers=None)
+    with pytest.raises(ValueError):
+        identify_api.identify_dir(directory, workers=0)
+
+    assert len(resolved) == 3
+    assert all(ref() is None for ref in resolved)
 
 
 @pytest.mark.parametrize("path", ["example.png\0ignored", Path("example.png\0ignored")])
