@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from setuptools import setup
 from setuptools.command.build_ext import build_ext as _build_ext
 
 REPO_ROOT = Path(__file__).resolve().parent
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
 def read_minimum_python_version() -> tuple[int, int]:
@@ -57,10 +59,11 @@ def platform_ldflags() -> str:
         return "-Wl,-undefined,dynamic_lookup"
     if sys.platform == "win32":
         libs_dir = Path(sys.base_prefix) / "libs"
-        stable_abi_lib = libs_dir / "python3.lib"
-        if not stable_abi_lib.exists():
-            raise OSError(f"Stable ABI import library not found: {stable_abi_lib}")
-        return f"-L{libs_dir} -lpython3"
+        library = f"python3{sys.version_info.minor}t" if FREE_THREADED else "python3"
+        lib = libs_dir / f"{library}.lib"
+        if not lib.exists():
+            raise OSError(f"Python import library not found: {lib}")
+        return f"-L{libs_dir} -l{library}"
     return "-Wl,--unresolved-symbols=ignore-all"
 
 
@@ -146,7 +149,7 @@ class build_ext(_build_ext):
 
 cmdclass: dict[str, type[Command] | type[_build_ext]] = {}
 
-if platform.python_implementation() == "CPython":
+if platform.python_implementation() == "CPython" and not FREE_THREADED:
     try:
         from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
     except ImportError:
@@ -169,8 +172,12 @@ setup(
         Extension(
             "pygfried",
             ["pylib/main.go"],
-            py_limited_api=True,
-            define_macros=[("Py_LIMITED_API", MINIMUM_PY_LIMITED_API)],
+            py_limited_api=not FREE_THREADED,
+            define_macros=(
+                [("Py_GIL_DISABLED", "1")]
+                if FREE_THREADED
+                else [("Py_LIMITED_API", MINIMUM_PY_LIMITED_API)]
+            ),
         ),
     ],
     cmdclass=cmdclass,

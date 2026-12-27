@@ -18,7 +18,7 @@ No animals were harmed in the making of this extension.
 
 Pygfried supports standard CPython 3.11 through 3.15. Its wheels use Python's
 stable ABI, so the same platform wheel works across these interpreter versions.
-Free-threaded CPython builds are not currently supported.
+Free-threaded support is in beta.
 
 macOS wheels require macOS 13 (Ventura) or later.
 
@@ -131,11 +131,13 @@ Python threads can call the module functions or share a `Scanner` safely. The
 module functions share one default scanner. Each custom scanner has its own
 immutable Siegfried engine.
 
-Pygfried releases the GIL while Go loads signatures, walks directories and
-identifies files. Other Python threads can run during that time, including
-threads using the same scanner. Each call still blocks its calling thread until
-the result is ready. Python argument handling and result conversion run with the
-GIL held.
+On standard CPython, pygfried releases the GIL while Go loads signatures, walks
+directories and identifies files. Python argument handling and result conversion
+run with the GIL held. On free-threaded CPython, importing pygfried leaves the
+GIL disabled by default.
+
+Other Python threads can run during a scan, including threads using the same
+scanner. Each call still blocks its calling thread until the result is ready.
 
 The `workers` limit applies to each `identify_many` or `identify_dir` call
 independently. For example, two threads scanning with `workers=4` can identify

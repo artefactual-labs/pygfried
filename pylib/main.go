@@ -2,7 +2,7 @@ package main
 
 // #include <stdlib.h>
 // #include <Python.h>
-// extern PyObject* Pygfried_BatchPath(PyObject*, char**);
+// extern PyObject* Pygfried_BatchPath(PyObject*, Py_ssize_t, char**);
 // extern unsigned long long Pygfried_ScannerHandle(PyObject*);
 // extern PyObject* Pygfried_Py_RETURN_NONE();
 // extern PyObject* Pygfried_GoError;
@@ -72,9 +72,8 @@ func batchPaths(obj *C.PyObject) ([]string, bool) {
 
 	paths := make([]string, int(size))
 	for idx := C.Py_ssize_t(0); idx < size; idx++ {
-		item := C.PyList_GetItem(obj, idx)
 		var data *C.char
-		path := C.Pygfried_BatchPath(item, &data)
+		path := C.Pygfried_BatchPath(obj, idx, &data)
 		if path == nil {
 			return nil, false
 		}

@@ -1,6 +1,8 @@
+import gc
 import os
 import subprocess
 import sys
+import sysconfig
 import textwrap
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -228,6 +230,23 @@ def test_identify_many_accepts_mixed_paths():
 def test_identify_many_rejects_invalid_paths():
     with pytest.raises(pygfried.GoError, match="paths must contain only strings"):
         pygfried.identify_many([42])  # ty: ignore[invalid-argument-type]
+
+
+def test_identify_many_releases_paths(identify_api):
+    class PathText(str):
+        pass
+
+    valid = PathText("example.png")
+    invalid = PathText("bad\0path")
+    refs = weakref.ref(valid), weakref.ref(invalid)
+
+    identify_api.identify_many([valid])
+    with pytest.raises(pygfried.GoError):
+        identify_api.identify_many([valid, invalid])
+
+    del valid, invalid
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 def test_identify_many_validates_paths_in_order():
@@ -519,6 +538,27 @@ def test_scanner_identify_dir(tmp_path):
     assert [file["filename"] for file in result["files"]] == [str(root_file)]
 
 
+@pytest.mark.skipif(
+    not sysconfig.get_config_var("Py_GIL_DISABLED"),
+    reason="requires free-threaded CPython",
+)
+def test_import_keeps_gil_disabled():
+    # Import in a fresh interpreter to catch an implicit fallback to the GIL.
+    subprocess.run(
+        [
+            sys.executable,
+            "-E",
+            "-W",
+            "error::RuntimeWarning",
+            "-c",
+            "import sys, pygfried; assert not sys._is_gil_enabled()",
+        ],
+        cwd=Path(pygfried.__file__).parent,
+        check=True,
+        timeout=15,
+    )
+
+
 def test_scans_release_gil(tmp_path):
     if not hasattr(os, "mkfifo"):
         pytest.skip("requires a named pipe")
@@ -593,11 +633,14 @@ def test_scanner_can_be_shared_between_threads(tmp_path):
 def test_scanner_releases_type_reference():
     scanner = pygfried.Scanner()
     del scanner
+    # Free-threaded CPython merges per-thread type references during collection.
+    gc.collect()
     initial_refcount = sys.getrefcount(pygfried.Scanner)
 
     for _ in range(10):
         scanner = pygfried.Scanner()
         del scanner
 
+    gc.collect()
     final_refcount = sys.getrefcount(pygfried.Scanner)
     assert final_refcount == initial_refcount
