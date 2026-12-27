@@ -56,6 +56,15 @@ Tests in Python:
 uv run pytest
 ```
 
+To test a free-threaded build locally, use an isolated environment with the
+`test` extra. This runs the suite against the installed extension without
+requiring free-threaded builds of the packaging tools.
+
+```bash
+uv run --isolated --no-editable --no-dev --extra test --python 3.14t \
+    python -I -m pytest --import-mode=importlib
+```
+
 Tests in Go:
 
 ```bash

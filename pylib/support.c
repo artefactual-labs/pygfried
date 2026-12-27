@@ -83,8 +83,16 @@ static PyObject* text_path(PyObject* obj, char** utf8, int batch) {
     return NULL;
 }
 
-PyObject* Pygfried_BatchPath(PyObject* obj, char** utf8) {
-    return text_path(obj, utf8, 1);
+PyObject* Pygfried_BatchPath(PyObject* paths, Py_ssize_t index, char** utf8) {
+    /* PySequence_GetItem returns a strong reference on both the stable ABI
+     * and free-threaded builds. Keep it until __fspath__ has finished. */
+    PyObject* item = PySequence_GetItem(paths, index);
+    if (!item) {
+        return NULL;
+    }
+    PyObject* path = text_path(item, utf8, 1);
+    Py_DECREF(item);
+    return path;
 }
 
 typedef struct {
@@ -382,6 +390,12 @@ static PyType_Spec scanner_spec = {
 
 static PyObject* _setup_module(PyObject* module) {
     if (module) {
+#ifdef Py_GIL_DISABLED
+        if (PyUnstable_Module_SetGIL(module, Py_MOD_GIL_NOT_USED) < 0) {
+            Py_DECREF(module);
+            return NULL;
+        }
+#endif
         if (PyModule_AddFunctions(module, module_methods) < 0) {
             Py_DECREF(module);
             return NULL;
