@@ -13,12 +13,25 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"runtime/cgo"
 	"unsafe"
 
 	"github.com/artefactual-labs/pygfried"
 	"github.com/richardlehane/siegfried"
 )
+
+// withoutGIL detaches the calling thread while Go loads signatures or scans
+// files. The callback must use only Go values and must not call Python. CPython
+// needs its thread state restored on the same OS thread before we return.
+func withoutGIL[T any](call func() (T, error)) (T, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	state := C.PyEval_SaveThread()
+	defer C.PyEval_RestoreThread(state)
+	return call()
+}
 
 func raise(err error) *C.PyObject {
 	setError(err)
@@ -72,7 +85,8 @@ func batchPaths(obj *C.PyObject) ([]string, bool) {
 	return paths, true
 }
 
-func jsonStringToPyObject(jsonResult string, err error) *C.PyObject {
+func runJSONScan(scan func() (string, error)) *C.PyObject {
+	jsonResult, err := withoutGIL(scan)
 	if err != nil {
 		return raise(err)
 	}
@@ -106,7 +120,9 @@ func scanner_create(profile *C.char, signature *C.char) C.ulonglong {
 		opts.Signature = C.GoString(signature)
 	}
 
-	scanner, err := pygfried.NewScanner(opts)
+	scanner, err := withoutGIL(func() (*pygfried.Scanner, error) {
+		return pygfried.NewScanner(opts)
+	})
 	if err != nil {
 		setError(err)
 		return 0
@@ -149,10 +165,15 @@ func Pygfried_Identify(self *C.PyObject, path *C.char, detailed C.int) *C.PyObje
 		identifyFile, identifyJSON = scanner.Identify, scanner.IdentifyWithJSON
 	}
 
+	filename := C.GoString(path)
 	if detailed != 0 {
-		return jsonStringToPyObject(identifyJSON(C.GoString(path)))
+		return runJSONScan(func() (string, error) {
+			return identifyJSON(filename)
+		})
 	}
-	res, err := identifyFile(C.GoString(path))
+	res, err := withoutGIL(func() (*pygfried.Result, error) {
+		return identifyFile(filename)
+	})
 	if err != nil {
 		return raise(err)
 	}
@@ -177,7 +198,10 @@ func Pygfried_IdentifyMany(self, list *C.PyObject, workers C.int) *C.PyObject {
 	if !ok {
 		return nil
 	}
-	return jsonStringToPyObject(identifyMany(paths, pygfried.IdentifyOptions{Workers: int(workers)}))
+	opts := pygfried.IdentifyOptions{Workers: int(workers)}
+	return runJSONScan(func() (string, error) {
+		return identifyMany(paths, opts)
+	})
 }
 
 //export Pygfried_IdentifyDir
@@ -191,11 +215,15 @@ func Pygfried_IdentifyDir(self *C.PyObject, path *C.char, recursive, workers, fo
 		identifyDir = scanner.IdentifyDirWithJSON
 	}
 
-	return jsonStringToPyObject(identifyDir(C.GoString(path), pygfried.IdentifyDirOptions{
+	dir := C.GoString(path)
+	opts := pygfried.IdentifyDirOptions{
 		Recursive:      recursive != 0,
 		Workers:        int(workers),
 		FollowSymlinks: followSymlinks != 0,
-	}))
+	}
+	return runJSONScan(func() (string, error) {
+		return identifyDir(dir, opts)
+	})
 }
 
 //export version
