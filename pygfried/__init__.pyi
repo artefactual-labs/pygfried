@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from os import PathLike
 from typing import Literal
 from typing import TypedDict
 from typing import overload
@@ -10,6 +11,7 @@ class EmptySourceError(GoError):
     """Exception raised when identifying an empty file without detailed results."""
 
 SimpleIdentifyResult = str | None
+_StrPath = str | PathLike[str]
 
 Match = TypedDict(
     "Match",
@@ -49,7 +51,7 @@ class Scanner:
         self,
         *,
         profile: Literal["default", "archivematica"] | None = None,
-        signature: str | None = None,
+        signature: _StrPath | None = None,
     ) -> None: ...
     @property
     def profile(self) -> Literal["default", "archivematica"] | None: ...
@@ -58,24 +60,24 @@ class Scanner:
     @overload
     def identify(
         self,
-        path: str,
+        path: _StrPath,
         detailed: Literal[True],
     ) -> DetailedIdentifyResult: ...
     @overload
     def identify(
         self,
-        path: str,
+        path: _StrPath,
         detailed: Literal[False] = False,
     ) -> SimpleIdentifyResult: ...
     def identify_many(
         self,
-        paths: Iterable[str],
+        paths: Iterable[_StrPath],
         *,
         workers: int = 1,
     ) -> DetailedIdentifyResult: ...
     def identify_dir(
         self,
-        path: str,
+        path: _StrPath,
         *,
         recursive: bool = True,
         workers: int = 1,
@@ -83,16 +85,18 @@ class Scanner:
     ) -> DetailedIdentifyResult: ...
 
 @overload
-def identify(path: str, detailed: Literal[True]) -> DetailedIdentifyResult: ...
+def identify(path: _StrPath, detailed: Literal[True]) -> DetailedIdentifyResult: ...
 @overload
-def identify(path: str, detailed: Literal[False] = False) -> SimpleIdentifyResult: ...
+def identify(
+    path: _StrPath, detailed: Literal[False] = False
+) -> SimpleIdentifyResult: ...
 def identify_many(
-    paths: Iterable[str],
+    paths: Iterable[_StrPath],
     *,
     workers: int = 1,
 ) -> DetailedIdentifyResult: ...
 def identify_dir(
-    path: str,
+    path: _StrPath,
     *,
     recursive: bool = True,
     workers: int = 1,
