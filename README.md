@@ -16,9 +16,14 @@ No animals were harmed in the making of this extension.
 
 ## Python support
 
-Pygfried supports standard CPython 3.11 through 3.15. Its wheels use Python's
-stable ABI, so the same platform wheel works across these interpreter versions.
-Free-threaded support is in beta.
+Pygfried provides wheels for Linux (x86-64 and ARM64), macOS (ARM64) and Windows
+(x86-64).
+
+- Standard CPython 3.11 through 3.15 share one stable ABI wheel per platform.
+- Free-threaded CPython 3.13t, 3.14t and 3.15t each have a separate wheel per
+  platform. Free-threaded support is in beta.
+
+Use the same `pip install pygfried` command with either build of Python.
 
 macOS wheels require macOS 13 (Ventura) or later.
 
