@@ -1,4 +1,7 @@
+import os
+import subprocess
 import sys
+import textwrap
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -516,20 +519,75 @@ def test_scanner_identify_dir(tmp_path):
     assert [file["filename"] for file in result["files"]] == [str(root_file)]
 
 
+def test_scans_release_gil(tmp_path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("requires a named pipe")
+
+    pipe = tmp_path / "sample.ad1"
+    os.mkfifo(pipe)
+
+    # The writer can only send data once Go opens the pipe for reading. If Go
+    # holds the GIL while waiting for data, neither thread can proceed. Bound
+    # the wait in a subprocess so a regression cannot hang the test suite.
+    code = textwrap.dedent("""
+        import gc
+        import sys
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+
+        import pygfried
+
+        pipe = Path(sys.argv[1])
+
+        def send(data):
+            with pipe.open("wb") as stream:
+                # Even without a GIL, collection needs the blocked reader
+                # to have detached its Python thread state.
+                gc.collect()
+                stream.write(data)
+
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            pending = writer.submit(send, Path(sys.argv[2]).read_bytes())
+            scanner = pygfried.Scanner(signature=pipe)
+            pending.result()
+
+            pending = writer.submit(send, b"ADSEGMENTEDFILE")
+            identifier = scanner.identify(pipe)
+            assert identifier == "archivematica-fmt/2"
+            pending.result()
+
+            pending = writer.submit(send, b"ADSEGMENTEDFILE")
+            result = pygfried.identify_many([pipe])
+            assert result["files"][0]["matches"][0]["id"] == "fmt/842"
+            pending.result()
+    """)
+    subprocess.run(
+        [sys.executable, "-E", "-c", code, str(pipe), str(archivematica_signature)],
+        cwd=Path(pygfried.__file__).parent,
+        check=True,
+        timeout=15,
+    )
+
+
 def test_scanner_can_be_shared_between_threads(tmp_path):
     scanner = pygfried.Scanner(profile="archivematica")
     ad1 = tmp_path / "sample.ad1"
     ad1.write_bytes(b"ADSEGMENTEDFILE")
+    empty = tmp_path / "empty"
+    empty.touch()
 
     with ThreadPoolExecutor(max_workers=8) as executor:
-        results = list(
-            executor.map(
-                scanner.identify,
-                [str(ad1)] * 32,
+        calls = [
+            (
+                executor.submit(scanner.identify, ad1),
+                executor.submit(scanner.identify, empty),
             )
-        )
-
-    assert results == ["archivematica-fmt/2"] * 32
+            for _ in range(16)
+        ]
+        for success, failure in calls:
+            assert success.result() == "archivematica-fmt/2"
+            with pytest.raises(pygfried.EmptySourceError):
+                failure.result()
 
 
 def test_scanner_releases_type_reference():

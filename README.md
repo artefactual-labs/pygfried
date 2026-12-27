@@ -127,17 +127,20 @@ and repeated links to the same directory are scanned once.
 
 ### Concurrency
 
-Both the module-level functions and `Scanner` methods are safe to call from
-multiple threads. The module-level API shares one immutable default scanner;
-each custom scanner owns an independent, immutable Siegfried engine.
+Python threads can call the module functions or share a `Scanner` safely. The
+module functions share one default scanner. Each custom scanner has its own
+immutable Siegfried engine.
 
-The extension holds Python's GIL during identification, so Python threads do not
-run scans in parallel. Use `workers` for parallel file identification within a
-batch.
+Pygfried releases the GIL while Go loads signatures, walks directories and
+identifies files. Other Python threads can run during that time, including
+threads using the same scanner. Each call still blocks its calling thread until
+the result is ready. Python argument handling and result conversion run with the
+GIL held.
 
-Each `identify_many` or `identify_dir` call controls its own Go-side concurrency
-with `workers`, whether it is called on the module or on a scanner. There is no
-process-wide worker limit beyond the per-call range of 1 to 1024.
+The `workers` limit applies to each `identify_many` or `identify_dir` call
+independently. For example, two threads scanning with `workers=4` can identify
+up to eight files at once. There is no process-wide limit. When scanning a
+single batch, start with one call and tune `workers` (1 to 1024).
 
 For process-based parallelism, use the `spawn` start method explicitly
 (`multiprocessing.get_context("spawn")`). Import pygfried and create any custom
