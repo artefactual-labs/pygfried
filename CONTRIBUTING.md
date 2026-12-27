@@ -173,14 +173,14 @@ concurrent use.
 
 ### GitHub Actions
 
-Check workflows and Dependabot configuration with [jactionlint]:
+Check workflows and Dependabot configuration with [arbitre]:
 
 ```bash
-jactionlint --strict-exit
+arbitre --strict-exit
 gh actions-lock --verify
 ```
 
-`.github/jactionlint.yaml` selects the pedantic profile and disables
+`.github/arbitre.yaml` selects the pedantic profile and disables
 `unpinned-uses`, since `gh actions-lock` verifies the pins in
 `.github/workflows/actions.lock`. CI also fails on warnings and informational
 findings. After adding or updating an action, run `gh actions-lock` and include
@@ -250,4 +250,4 @@ python3 .github/scripts/generate-release-notes.py vX.Y.Z vX.Y.Z
 
 The workflow leaves existing release descriptions untouched when rerun.
 
-[jactionlint]: https://github.com/jdx/jactionlint
+[arbitre]: https://arbitre.jdx.dev/
