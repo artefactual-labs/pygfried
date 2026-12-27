@@ -40,6 +40,10 @@ $ python -q
 {'siegfried': '1.11.9', ...}
 ```
 
+All path arguments accept strings and `os.PathLike[str]` objects such as
+`pathlib.Path`. This includes the `signature` argument to `Scanner`. Filenames
+in results are always strings.
+
 When identifying an empty file, `identify(path)` raises
 `pygfried.EmptySourceError`, a subclass of `pygfried.GoError` and `OSError`.
 This also applies to `Scanner.identify(path)`. Existing handlers for `GoError`
@@ -95,16 +99,17 @@ database's filename without its directory path.
 
 ### Batch and directory scans
 
-Use `identify_many` when you already have a list of paths, or `identify_dir`
-when you want pygfried to scan a directory for you. Both functions return the
-same detailed result shape as `identify(..., detailed=True)`.
+Use `identify_many` when you already have an iterable of paths, or
+`identify_dir` when you want pygfried to scan a directory for you. Both
+functions return the same detailed result shape as
+`identify(..., detailed=True)`.
 
 ```
 >>> from pathlib import Path
->>> paths = [str(path) for path in Path("samples").rglob("*.png")]
->>> pygfried.identify_many(paths, workers=4)
+>>> samples = Path("samples")
+>>> pygfried.identify_many(samples.rglob("*.png"), workers=4)
 {'siegfried': '1.11.9', ...}
->>> pygfried.identify_dir("samples", recursive=True, workers=4)
+>>> pygfried.identify_dir(samples, recursive=True, workers=4)
 {'siegfried': '1.11.9', ...}
 ```
 

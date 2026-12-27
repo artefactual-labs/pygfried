@@ -5,7 +5,7 @@ package main
 // extern int Pygfried_PyArg_ParseTuple_U(PyObject*, PyObject**);
 // extern int Pygfried_PyArg_ParseTuple_Oi(PyObject*, PyObject**, int*);
 // extern int Pygfried_PyArg_ParseTuple_Uiii(PyObject*, PyObject**, int*, int*, int*);
-// extern int Pygfried_PyBytes_AsStringAndSize(PyObject*, char**, Py_ssize_t*);
+// extern PyObject* Pygfried_BatchPath(PyObject*, char**);
 // extern unsigned long long Pygfried_ScannerHandle(PyObject*);
 // extern PyObject* Pygfried_Py_RETURN_NONE();
 // extern PyObject* Pygfried_GoError;
@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime/cgo"
-	"strings"
 	"unsafe"
 
 	"github.com/artefactual-labs/pygfried"
@@ -65,53 +64,32 @@ func goStringFromArgs(args *C.PyObject) (string, error) {
 	return ret, nil
 }
 
-func goPathStringFromPyUnicode(obj *C.PyObject) (string, error) {
-	bytes := C.PyUnicode_AsUTF8String(obj)
-	if bytes == nil {
-		C.PyErr_Clear()
-		return "", fmt.Errorf("paths must contain only strings")
-	}
-	defer C.Py_DecRef(bytes)
-
-	var data *C.char
-	var size C.Py_ssize_t
-	if C.Pygfried_PyBytes_AsStringAndSize(bytes, &data, &size) != 0 {
-		C.PyErr_Clear()
-		return "", fmt.Errorf("paths must contain only strings")
-	}
-
-	ret := string(unsafe.Slice((*byte)(unsafe.Pointer(data)), int(size)))
-	if strings.ContainsRune(ret, '\x00') {
-		return "", fmt.Errorf("paths must not contain null bytes")
-	}
-
-	return ret, nil
-}
-
-func goStringListAndIntFromArgs(args *C.PyObject) ([]string, int, error) {
+// On failure the Python exception is already set, possibly by __fspath__.
+func goStringListAndIntFromArgs(args *C.PyObject) ([]string, int, bool) {
 	var obj *C.PyObject
 	var workers C.int
 	if C.Pygfried_PyArg_ParseTuple_Oi(args, &obj, &workers) == 0 {
-		return nil, 0, fmt.Errorf("Failed to parse arguments")
+		return nil, 0, false
 	}
 
 	size := C.PyList_Size(obj)
 	if size < 0 {
-		C.PyErr_Clear()
-		return nil, 0, fmt.Errorf("Failed to parse paths")
+		return nil, 0, false
 	}
 
 	paths := make([]string, int(size))
 	for idx := C.Py_ssize_t(0); idx < size; idx++ {
 		item := C.PyList_GetItem(obj, idx)
-		path, err := goPathStringFromPyUnicode(item)
-		if err != nil {
-			return nil, 0, err
+		var data *C.char
+		path := C.Pygfried_BatchPath(item, &data)
+		if path == nil {
+			return nil, 0, false
 		}
-		paths[int(idx)] = path
+		paths[int(idx)] = C.GoString(data)
+		C.Py_DecRef(path)
 	}
 
-	return paths, int(workers), nil
+	return paths, int(workers), true
 }
 
 func goDirArgs(args *C.PyObject) (string, bool, int, bool, error) {
@@ -272,9 +250,9 @@ func scanner_identify_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject 
 
 //export identify_many_with_json
 func identify_many_with_json(self *C.PyObject, args *C.PyObject) *C.PyObject {
-	paths, workers, err := goStringListAndIntFromArgs(args)
-	if err != nil {
-		return raise(err)
+	paths, workers, ok := goStringListAndIntFromArgs(args)
+	if !ok {
+		return nil
 	}
 
 	jsonResult, err := pygfried.IdentifyAllWithJSONOptions(paths, pygfried.IdentifyOptions{
@@ -294,9 +272,9 @@ func scanner_identify_many_with_json(self *C.PyObject, args *C.PyObject) *C.PyOb
 		return raise(err)
 	}
 
-	paths, workers, err := goStringListAndIntFromArgs(args)
-	if err != nil {
-		return raise(err)
+	paths, workers, ok := goStringListAndIntFromArgs(args)
+	if !ok {
+		return nil
 	}
 
 	jsonResult, err := scanner.IdentifyAllWithJSONOptions(paths, pygfried.IdentifyOptions{

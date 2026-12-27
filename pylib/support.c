@@ -40,10 +40,6 @@ int Pygfried_PyArg_ParseTuple_Uiii(PyObject* args, PyObject** s, int* recursive,
     return PyArg_ParseTuple(args, "Uiii", s, recursive, workers, follow_symlinks);
 }
 
-int Pygfried_PyBytes_AsStringAndSize(PyObject* obj, char** buffer, Py_ssize_t* length) {
-    return PyBytes_AsStringAndSize(obj, buffer, length);
-}
-
 /* Go cannot access C macros. */
 PyObject* Pygfried_Py_RETURN_NONE() {
     Py_RETURN_NONE;
@@ -82,6 +78,52 @@ static int validate_workers(int workers) {
     return 1;
 }
 
+/* The returned reference keeps the UTF-8 buffer alive even when __fspath__
+ * creates a temporary string. "s" retains the original UTF-8 and null checks. */
+static PyObject* text_path(PyObject* obj, char** utf8, int batch) {
+    PyObject* path = PyOS_FSPath(obj);
+    char* data;
+    if (path && PyArg_Parse(path, "s", &data)) {
+        if (utf8) {
+            *utf8 = data;
+        }
+        return path;
+    }
+
+    /* Keep the batch API's GoError for invalid entries. A ValueError from
+     * __fspath__ itself doesn't indicate a null byte in a resolved path. */
+    if (batch) {
+        if (PyErr_ExceptionMatches(PyExc_TypeError) ||
+            (path && PyErr_ExceptionMatches(PyExc_UnicodeError))) {
+            PyErr_SetString(Pygfried_GoError, "paths must contain only strings");
+        } else if (path && PyErr_ExceptionMatches(PyExc_ValueError)) {
+            PyErr_SetString(Pygfried_GoError, "paths must not contain null bytes");
+        }
+    }
+    Py_XDECREF(path);
+    return NULL;
+}
+
+PyObject* Pygfried_BatchPath(PyObject* obj, char** utf8) {
+    return text_path(obj, utf8, 1);
+}
+
+/* Validate the path before later arguments, as the "s" parser did. Python
+ * calls the converter again with NULL if it fails to parse a later argument. */
+static int convert_path(PyObject* obj, void* target) {
+    PyObject** path = target;
+    if (!obj) {
+        Py_CLEAR(*path);
+        return 1;
+    }
+    PyObject* text = text_path(obj, NULL, 0);
+    if (!text) {
+        return 0;
+    }
+    *path = text;
+    return Py_CLEANUP_SUPPORTED;
+}
+
 static PyObject* pygfried_identify_common(
     PyObject* self,
     PyObject* args,
@@ -89,29 +131,20 @@ static PyObject* pygfried_identify_common(
     PygfriedGoFunction simple_func,
     PygfriedGoFunction detailed_func
 ) {
-    char* path_str = NULL;
-    PyObject* detailed_kwarg_obj = Py_False;
+    PyObject* path = NULL;
+    int use_detailed = 0;
     static char* kwlist[] = {"path", "detailed", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|O", kwlist, &path_str, &detailed_kwarg_obj)) {
+    if (!PyArg_ParseTupleAndKeywords(
+        args, kwargs, "O&|p", kwlist, convert_path, &path, &use_detailed
+    )) {
         return NULL;
     }
 
-    int use_detailed = PyObject_IsTrue(detailed_kwarg_obj);
-    if (use_detailed == -1) {
-        return NULL;
-    }
-
-    PyObject* go_func_args = PyTuple_New(1);
+    PyObject* go_func_args = Py_BuildValue("(N)", path);
     if (!go_func_args) {
         return NULL;
     }
-    PyObject* py_path_str = PyUnicode_FromString(path_str);
-    if (!py_path_str) {
-        Py_DECREF(go_func_args);
-        return NULL;
-    }
-    PyTuple_SetItem(go_func_args, 0, py_path_str);
 
     PyObject* result;
     if (use_detailed) {
@@ -218,7 +251,7 @@ static PyObject* pygfried_identify_dir_common(
     PyObject* kwargs,
     PygfriedGoFunction go_func
 ) {
-    char* path_str = NULL;
+    PyObject* path = NULL;
     PyObject* recursive_obj = Py_True;
     int workers = 1;
     PyObject* follow_symlinks_obj = Py_False;
@@ -228,42 +261,32 @@ static PyObject* pygfried_identify_dir_common(
         PyErr_SetString(PyExc_TypeError, "identify_dir() takes 1 positional argument");
         return NULL;
     }
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|OiO", kwlist, &path_str, &recursive_obj, &workers, &follow_symlinks_obj)) {
+    if (!PyArg_ParseTupleAndKeywords(
+        args, kwargs, "O&|OiO", kwlist,
+        convert_path, &path, &recursive_obj, &workers, &follow_symlinks_obj
+    )) {
         return NULL;
     }
     if (!validate_workers(workers)) {
+        Py_DECREF(path);
         return NULL;
     }
 
     int recursive = PyObject_IsTrue(recursive_obj);
     if (recursive == -1) {
+        Py_DECREF(path);
         return NULL;
     }
     int follow_symlinks = PyObject_IsTrue(follow_symlinks_obj);
     if (follow_symlinks == -1) {
+        Py_DECREF(path);
         return NULL;
     }
 
-    PyObject* go_func_args = PyTuple_New(4);
+    PyObject* go_func_args = Py_BuildValue("(Niii)", path, recursive, workers, follow_symlinks);
     if (!go_func_args) {
         return NULL;
     }
-    PyObject* py_path_str = PyUnicode_FromString(path_str);
-    PyObject* py_recursive = PyLong_FromLong(recursive);
-    PyObject* py_workers = PyLong_FromLong(workers);
-    PyObject* py_follow_symlinks = PyLong_FromLong(follow_symlinks);
-    if (!py_path_str || !py_recursive || !py_workers || !py_follow_symlinks) {
-        Py_XDECREF(py_path_str);
-        Py_XDECREF(py_recursive);
-        Py_XDECREF(py_workers);
-        Py_XDECREF(py_follow_symlinks);
-        Py_DECREF(go_func_args);
-        return NULL;
-    }
-    PyTuple_SetItem(go_func_args, 0, py_path_str);
-    PyTuple_SetItem(go_func_args, 1, py_recursive);
-    PyTuple_SetItem(go_func_args, 2, py_workers);
-    PyTuple_SetItem(go_func_args, 3, py_follow_symlinks);
 
     PyObject* result = go_func(self, go_func_args);
 
@@ -295,20 +318,29 @@ static PyObject* pygfried_scanner_new(
     PyObject* kwargs
 ) {
     char* profile = NULL;
-    char* signature = NULL;
+    PyObject* signature_obj = Py_None;
     static char* kwlist[] = {"profile", "signature", NULL};
 
     if (!PyArg_ParseTupleAndKeywords(
         args,
         kwargs,
-        "|$zz:Scanner",
+        "|$zO:Scanner",
         kwlist,
         &profile,
-        &signature
+        &signature_obj
     )) {
         return NULL;
     }
+    char* signature = NULL;
+    PyObject* path = NULL;
+    if (signature_obj != Py_None) {
+        path = text_path(signature_obj, &signature, 0);
+        if (!path) {
+            return NULL;
+        }
+    }
     if (profile && signature) {
+        Py_DECREF(path);
         PyErr_SetString(
             PyExc_ValueError,
             "profile and signature are mutually exclusive"
@@ -316,6 +348,7 @@ static PyObject* pygfried_scanner_new(
         return NULL;
     }
     if (signature && signature[0] == '\0') {
+        Py_DECREF(path);
         PyErr_SetString(PyExc_ValueError, "signature must not be empty");
         return NULL;
     }
@@ -329,6 +362,7 @@ static PyObject* pygfried_scanner_new(
     }
 
     unsigned long long handle = scanner_create(profile, signature);
+    Py_XDECREF(path);
     if (!handle) {
         return NULL;
     }
@@ -367,7 +401,8 @@ static const char identify_doc[] =
     "identify(path, detailed=False)\n"
     "--\n"
     "\n"
-    "Identify one file. By default, return the first format identifier as a\n"
+    "Identify one file given a str or os.PathLike[str] path.\n"
+    "By default, return the first format identifier as a\n"
     "string, such as 'fmt/13', or 'UNKNOWN' for an unidentified format. Return\n"
     "None if there are no identifiers or the first identifier is empty.\n"
     "\n"
@@ -377,15 +412,16 @@ static const char identify_many_doc[] =
     "identify_many(paths, *, workers=1)\n"
     "--\n"
     "\n"
-    "Identify an iterable of file paths and return a detailed siegfried-style\n"
-    "result dictionary. The workers argument controls Go-side concurrency.";
+    "Identify an iterable of str or os.PathLike[str] paths and return a detailed\n"
+    "siegfried-style result dictionary. The workers argument controls Go-side concurrency.";
 
 static const char identify_dir_doc[] =
     "identify_dir(path, *, recursive=True, workers=1, follow_symlinks=False)\n"
     "--\n"
     "\n"
-    "Identify regular files under a directory and return a detailed\n"
-    "siegfried-style result dictionary. The workers argument controls Go-side concurrency.";
+    "Identify regular files under a directory given as str or os.PathLike[str].\n"
+    "Return a detailed siegfried-style result dictionary. The workers argument\n"
+    "controls Go-side concurrency.";
 
 static const char version_doc[] =
     "version()\n"
@@ -398,7 +434,8 @@ static const char scanner_doc[] =
     "--\n"
     "\n"
     "Create a reusable file format scanner. Select the embedded \"default\" or\n"
-    "\"archivematica\" profile, or load a complete external signature database.";
+    "\"archivematica\" profile, or load a complete external signature database\n"
+    "from a str or os.PathLike[str] path.";
 
 static struct PyMethodDef methods[] = {
     {

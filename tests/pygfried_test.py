@@ -30,6 +30,46 @@ def identify_api(request):
     return pygfried.Scanner(profile=request.param)
 
 
+def test_pathlike_inputs(identify_api, tmp_path):
+    path = tmp_path / "資料.py"
+    path.write_text("print('hello')\n")
+
+    assert identify_api.identify(path) == identify_api.identify(str(path))
+    expected = identify_api.identify(str(path), detailed=True)["files"]
+    assert identify_api.identify(path, detailed=True)["files"] == expected
+    assert identify_api.identify_dir(tmp_path)["files"] == expected
+    assert identify_api.identify_many(tmp_path.glob("*.py"))["files"] == expected
+
+
+@pytest.mark.parametrize("path", ["example.png\0ignored", Path("example.png\0ignored")])
+def test_paths_reject_embedded_nulls(path):
+    with pytest.raises(ValueError, match="embedded null"):
+        pygfried.identify(path)
+    with pytest.raises(ValueError, match="embedded null"):
+        pygfried.identify_dir(path)
+    with pytest.raises(pygfried.GoError, match="paths must not contain null bytes"):
+        pygfried.identify_many([path])
+    with pytest.raises(ValueError, match="embedded null"):
+        pygfried.Scanner(signature=path)
+
+
+class BytesPath:
+    def __fspath__(self) -> bytes:
+        return b"example.png"
+
+
+@pytest.mark.parametrize("path", [b"example.png", BytesPath()])
+def test_rejects_byte_paths(path):
+    with pytest.raises(TypeError):
+        pygfried.identify(path)
+    with pytest.raises(TypeError):
+        pygfried.identify_dir(path)
+    with pytest.raises(pygfried.GoError, match="paths must contain only strings"):
+        pygfried.identify_many([path])
+    with pytest.raises(TypeError):
+        pygfried.Scanner(signature=path)
+
+
 @pytest.mark.parametrize("filename", ["empty", "empty.txt"])
 def test_identify_empty_source_error(identify_api, tmp_path, filename):
     path = tmp_path / filename
@@ -143,14 +183,35 @@ def test_identify_many_rejects_bad_workers():
         pygfried.identify_many([], workers=0)
 
 
-def test_identify_many_rejects_non_string_paths():
+def test_identify_many_accepts_mixed_paths():
+    class CustomPath:
+        def __fspath__(self) -> str:
+            return str(conftest_path.with_name("__init__.py"))
+
+    paths = [CustomPath(), "README.md", conftest_path]
+    result = pygfried.identify_many(iter(paths), workers=2)
+
+    assert [file["filename"] for file in result["files"]] == [
+        str(conftest_path.with_name("__init__.py")),
+        "README.md",
+        str(conftest_path),
+    ]
+
+
+def test_identify_many_rejects_invalid_paths():
     with pytest.raises(pygfried.GoError, match="paths must contain only strings"):
-        pygfried.identify_many([conftest_path])  # ty: ignore[invalid-argument-type]
+        pygfried.identify_many([42])  # ty: ignore[invalid-argument-type]
 
 
-def test_identify_many_rejects_null_bytes():
+def test_identify_many_validates_paths_in_order():
+    class BrokenPath:
+        def __fspath__(self) -> str:
+            raise ValueError("path unavailable")
+
     with pytest.raises(pygfried.GoError, match="paths must not contain null bytes"):
-        pygfried.identify_many([f"{conftest_path}\0missing"])
+        pygfried.identify_many(["bad\0path", BrokenPath()])
+    with pytest.raises(ValueError, match="path unavailable"):
+        pygfried.identify_many([conftest_path, BrokenPath()])
 
 
 def test_identify_many_rejects_string_path_iterable():
@@ -278,6 +339,11 @@ def test_identify_dir_requires_directory():
         pygfried.identify_dir(str(conftest_path))
 
 
+def test_identify_dir_validates_path_before_workers():
+    with pytest.raises(ValueError, match="embedded null"):
+        pygfried.identify_dir("bad\0path", workers=None)  # ty: ignore[invalid-argument-type]
+
+
 def test_scanner_defaults_to_default_profile():
     scanner = pygfried.Scanner()
 
@@ -357,10 +423,11 @@ def test_archivematica_profile_identifies_extended_signatures(tmp_path):
     assert detailed["files"][0]["matches"][0]["id"] == "archivematica-fmt/2"
 
 
-def test_external_signature_is_loaded_eagerly(tmp_path):
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_external_signature_is_loaded_eagerly(tmp_path, path_type):
     signature = tmp_path / "custom.sig"
     copyfile(archivematica_signature, signature)
-    scanner = pygfried.Scanner(signature=str(signature))
+    scanner = pygfried.Scanner(signature=path_type(signature))
     signature.unlink()
 
     ad1 = tmp_path / "sample.ad1"
