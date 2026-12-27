@@ -45,7 +45,7 @@ dev = [
     "types-setuptools",
 ]
 publish = [
-    "pypi-attestations==0.0.30",
+    "pypi-attestations==0.0.32",
 ]
 
 [tool.setuptools]
