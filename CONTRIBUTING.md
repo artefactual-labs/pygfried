@@ -93,16 +93,17 @@ Smoke test an installed package or built wheel the way a user would:
 
 ```bash
 ./.github/scripts/smoke-install.sh
-./.github/scripts/smoke-install.sh dist/pygfried-*.whl
-./.github/scripts/smoke-install.sh dist/pygfried-*.whl 3.15
+./.github/scripts/smoke-install.sh dist/pygfried-*-abi3-*.whl
+./.github/scripts/smoke-install.sh dist/pygfried-*-abi3-*.whl 3.15
+./.github/scripts/smoke-install.sh dist/pygfried-*-cp314t-*.whl 3.14t
 ```
 
-The smoke test defaults to the interpreter version in `.python-version`,
-installs `pygfried` via `uvx`, runs `identify("README.md", detailed=True)`,
-prints the result, and asserts a few stable fields. This is most useful as a
-quick pre-release or post-release sanity check in addition to the normal test
-suite. Pass an explicit Python version to check the same stable ABI wheel on
-another supported interpreter.
+The smoke test defaults to the interpreter version in `.python-version`. It
+installs `pygfried` via `uvx` and checks both bundled profiles in isolation from
+the checkout. Pass a single wheel and an explicit Python version to test another
+interpreter. For a free-threaded wheel, use the matching version with a `t`
+suffix. The smoke test also checks that importing pygfried leaves the GIL
+disabled.
 
 ## Dependency management
 
@@ -119,18 +120,23 @@ and the files that lock or exercise those versions together.
   locked in [`uv.lock`](./uv.lock).
 - When changing the minimum supported Python version, update `.python-version`,
   `requires-python`, Ruff's `target-version`, ty's minimum version check, and
-  the wheel build matrix together. The minimum also sets the extension's limited
-  API and stable ABI wheel tag.
+  the wheel build matrix together. The minimum also sets the limited API and
+  stable ABI wheel tag for standard CPython.
 - When adding a newer supported interpreter, add its classifier and
   compatibility coverage in
   [`.github/workflows/_build.yml`](./.github/workflows/_build.yml), and verify
   that [`uv.lock`](./uv.lock) installs on that interpreter. Keep the existing
   minimum unless support for older interpreters is being dropped.
-- CI builds wheels on the minimum interpreter and tests those wheels on every
-  supported version and platform. It also builds wheels from the sdist on Python
-  3.15 for every platform and tests each wheel on both 3.11 and 3.15 to exercise
-  the current interpreter's headers and build dependencies while preserving
-  older interpreter imports.
+- CI builds all release wheels from the same source distribution. Each platform
+  builds a standard `abi3` wheel on the minimum interpreter and tests it on
+  every supported standard interpreter. A separate source build checks that
+  using the newest headers still produces a wheel the minimum interpreter can
+  import.
+- Each supported free-threaded interpreter needs its own entry in the
+  [build matrix] and its own wheel on every platform. The Linux build uses
+  interpreters from the manylinux image when available and installs missing ones
+  with `uv`. CI runs the installed-wheel tests with the `test` extra and runs
+  packaging tools on standard CPython.
 
 ### Go
 
@@ -260,3 +266,4 @@ python3 .github/scripts/generate-release-notes.py vX.Y.Z vX.Y.Z
 The workflow leaves existing release descriptions untouched when rerun.
 
 [arbitre]: https://arbitre.jdx.dev/
+[build matrix]: ./.github/workflows/_build.yml

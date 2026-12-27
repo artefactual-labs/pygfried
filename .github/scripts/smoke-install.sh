@@ -43,14 +43,23 @@ uvx \
     --python "${PYTHON_VERSION}" \
     --with "${PACKAGE_SPEC}" \
     --with rich \
-    python -c '
+    python -I -W error::RuntimeWarning -c '
+import sys
+import sysconfig
+from importlib import metadata
 from pygfried import Scanner, identify
 from pathlib import Path
 from rich.pretty import pprint
 from tempfile import TemporaryDirectory
 
-target_file = "'"${TARGET_FILE}"'"
-expected_id = "'"${EXPECTED_ID}"'"
+package_spec, python_version, target_file, expected_id = sys.argv[1:]
+if package_spec.endswith(".whl"):
+    headers = [p for p in metadata.files("pygfried") if p.suffix == ".h"]
+    assert not headers, headers
+
+if python_version.endswith("t"):
+    assert sysconfig.get_config_var("Py_GIL_DISABLED"), sys.version
+    assert not sys._is_gil_enabled(), "Importing pygfried enabled the GIL"
 
 result = identify(target_file, detailed=True)
 pprint(result)
@@ -76,4 +85,4 @@ with TemporaryDirectory() as directory:
     ad1 = Path(directory) / "sample.ad1"
     ad1.write_bytes(b"ADSEGMENTEDFILE")
     assert archivematica.identify(str(ad1)) == "archivematica-fmt/2"
-'
+' "${PACKAGE_SPEC}" "${PYTHON_VERSION}" "${TARGET_FILE}" "${EXPECTED_ID}"
