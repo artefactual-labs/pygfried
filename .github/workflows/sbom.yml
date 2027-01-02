@@ -11,6 +11,13 @@ on:
         description: Validated commit used to build the release.
         required: false
         type: string
+    secrets:
+      DEPENDENCY_TRACK_URL:
+        required: true
+      DEPENDENCY_TRACK_API_KEY:
+        required: true
+      DEPENDENCY_TRACK_PARENT_UUID:
+        required: true
   workflow_dispatch:
     inputs:
       version:
@@ -129,6 +136,6 @@ jobs:
         env:
           DEPENDENCY_TRACK_URL: ${{ secrets.DEPENDENCY_TRACK_URL }}
           DEPENDENCY_TRACK_API_KEY: ${{ secrets.DEPENDENCY_TRACK_API_KEY }}
-          DEPENDENCY_TRACK_PARENT_UUID: ${{ vars.DEPENDENCY_TRACK_PARENT_UUID }}
+          DEPENDENCY_TRACK_PARENT_UUID: ${{ secrets.DEPENDENCY_TRACK_PARENT_UUID }}
           VERSION: ${{ inputs.version }}
         run: python3 -I -S .github/scripts/sbom.py upload "$RUNNER_TEMP/sbom" --version "$VERSION"
