@@ -60,4 +60,12 @@ jobs:
       contents: read
     uses: $/.github/workflows/_build.yml
     with:
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
+
+  sbom:
+    needs: [build, lint-workflows, verify-actions-lock]
+    permissions:
+      contents: read
+    uses: $/.github/workflows/sbom.yml
+    with:
+      version: main

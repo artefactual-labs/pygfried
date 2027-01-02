@@ -117,3 +117,12 @@ jobs:
           fi
           python3 ./.github/scripts/generate-release-notes.py "${TAG_NAME}" "${RELEASE_SHA}" > "${RUNNER_TEMP}/release-notes.md"
           gh release create "${TAG_NAME}" --target "${RELEASE_SHA}" --title "${TAG_NAME}" --notes-file "${RUNNER_TEMP}/release-notes.md"
+
+  sbom:
+    needs: [validate, publish]
+    permissions:
+      contents: read
+    uses: $/.github/workflows/sbom.yml
+    with:
+      version: ${{ needs.validate.outputs.tag_name }}
+      release_sha: ${{ needs.validate.outputs.release_sha }}

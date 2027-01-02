@@ -1,0 +1,134 @@
+name: SBOM
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: main or the published release tag.
+        required: true
+        type: string
+      release_sha:
+        description: Validated commit used to build the release.
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published release tag to report from PyPI (vX.Y.Z).
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: sbom-${{ github.event.pull_request.number || inputs.version }}
+  cancel-in-progress: false
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  generate:
+    name: Inventory the source distribution and wheels
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+    steps:
+      - name: Check out reporting scripts and release tags
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Download distributions from this build
+        if: ${{ inputs.version == 'main' || inputs.release_sha != '' }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: python-*
+          path: ${{ runner.temp }}/distributions
+      - name: Check the release tag and fetch the PyPI file manifest
+        if: ${{ inputs.version != 'main' }}
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(git rev-parse --verify "refs/tags/$VERSION^{commit}")
+          [[ -z "$RELEASE_SHA" || "$commit" == "$RELEASE_SHA" ]]
+          curl --fail --silent --show-error --retry 4 --retry-all-errors \
+            "https://pypi.org/pypi/pygfried/${VERSION#v}/json" -o "$RUNNER_TEMP/pypi.json"
+          # A manual run for an existing tag has no build artifacts.
+          if [[ -z "$RELEASE_SHA" ]]; then
+            mkdir "$RUNNER_TEMP/distributions"
+            cd "$RUNNER_TEMP/distributions"
+            jq -er '.urls[].url | select(startswith("https://files.pythonhosted.org/packages/"))' \
+              "$RUNNER_TEMP/pypi.json" | while read -r url; do
+              curl --fail --silent --show-error --retry 3 --remote-name "$url"
+            done
+          fi
+      - name: Generate and validate CycloneDX inventories
+        run: |
+          args=()
+          if [[ "$VERSION" != main ]]; then
+            args=(--commit "refs/tags/$VERSION" --pypi "$RUNNER_TEMP/pypi.json")
+          fi
+          uv run --locked --script .github/scripts/sbom.py generate \
+            "$RUNNER_TEMP/distributions" --version "$VERSION" "${args[@]}" \
+            --output-dir "$RUNNER_TEMP/sbom"
+      - name: Save CycloneDX inventories
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/*.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
+  upload:
+    name: Report to Dependency-Track
+    needs: generate
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: dependency-track
+    permissions:
+      contents: read
+    steps:
+      - name: Check out reporting scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download validated inventories
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom
+      - name: Skip superseded main builds
+        id: head
+        if: ${{ inputs.version == 'main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping superseded main build $GITHUB_SHA"
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload and verify inventories
+        if: ${{ steps.head.outputs.stale != 'true' }}
+        env:
+          DEPENDENCY_TRACK_URL: ${{ secrets.DEPENDENCY_TRACK_URL }}
+          DEPENDENCY_TRACK_API_KEY: ${{ secrets.DEPENDENCY_TRACK_API_KEY }}
+          DEPENDENCY_TRACK_PARENT_UUID: ${{ vars.DEPENDENCY_TRACK_PARENT_UUID }}
+          VERSION: ${{ inputs.version }}
+        run: python3 -I -S .github/scripts/sbom.py upload "$RUNNER_TEMP/sbom" --version "$VERSION"

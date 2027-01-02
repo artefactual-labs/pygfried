@@ -71,3 +71,15 @@ python-platform = "all"
 
 [tool.ty.src]
 include = ["pygfried", "tests", "setup.py", ".github/scripts"]
+
+# uv installs these imports in the script's own environment.
+[[tool.ty.overrides]]
+include = [".github/scripts/sbom.py"]
+
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = [
+    "cyclonedx.schema",
+    "cyclonedx.validation.json",
+    "packageurl",
+    "yaml",
+]
